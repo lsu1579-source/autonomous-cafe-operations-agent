@@ -5,9 +5,12 @@
   "description": "가상의 대학가 카페에서 적응형 에이전트의 자율 발주·마감 할인 전략을 기존 발주 전략과 비교하는 웹 기반 시뮬레이터",
   "type": "module",
   "scripts": {
-    "test": "node --test \"tests/**/*.test.js\""
+    "test": "node --test"
   },
   "engines": {
     "node": ">=20"
+  },
+  "devDependencies": {
+    "acorn": "8.19.0"
   }
 }
