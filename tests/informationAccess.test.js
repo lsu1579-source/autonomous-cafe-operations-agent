@@ -125,8 +125,8 @@ const S = 'src/sim/scenario.js';
 const R = 'src/sim/random.js';
 const SEED = 'src/sim/seed.js';
 
-/** 임시 폴더에 가짜 프로젝트를 만들고 검사기를 실행한다. */
-function scanFixture(files) {
+/** 임시 폴더에 가짜 프로젝트를 만들고 검사기를 실행한다. restrictedDirs에는 폴더나 개별 파일을 줄 수 있다. */
+function scanFixture(files, restrictedDirs = RESTRICTED_DIRS) {
   const root = mkdtempSync(join(tmpdir(), 'import-guard-'));
   try {
     const all = {
@@ -144,7 +144,7 @@ function scanFixture(files) {
     }
     return findPrivateModuleAccess({
       root,
-      restrictedDirs: RESTRICTED_DIRS,
+      restrictedDirs,
       privateModules: PRIVATE_MODULES,
       projectBasePaths: PROJECT_BASE_PATHS,
     });
@@ -322,6 +322,28 @@ test('회귀: GitHub Pages 경로로 불러온 중간 모듈을 거친 비공개
     assertSingleViolation(violations, { kind: MOD, target: S, startsAt: 'src/agent/a.js', via: 'src/lib/helper.js' });
     assert.ok(violations[0].message, label);
   }
+});
+
+test('검사 시작점을 파일 하나로 주어도 실제 비공개 접근을 탐지한다 (직접·간접)', () => {
+  const start = 'src/sim/inventory.js';
+  const direct = scanFixture({ [start]: "import { createRng } from './random.js';\nexport const x = 1;\n" }, [start]);
+  assertSingleViolation(direct, { kind: MOD, target: R, startsAt: start });
+  const indirect = scanFixture(
+    { ...HELPER_TO_PRIVATE, [start]: "import '../lib/helper.js';\nexport const x = 1;\n" },
+    [start],
+  );
+  assertSingleViolation(indirect, { kind: MOD, target: S, startsAt: start, via: 'src/lib/helper.js' });
+  // 공개 모듈만 쓰면 통과하고, 시작점이 아닌 파일의 비공개 접근은 검사 대상이 아니다.
+  const clean = scanFixture(
+    {
+      [start]: "import { DAY_NAMES } from '../config/simulation.js';\nexport const x = 1;\n",
+      'src/sim/other.js': "import './random.js';\n",
+    },
+    [start],
+  );
+  assert.deepEqual(clean, []);
+  // 소스 파일이 아닌 시작점이나 없는 경로는 아무것도 검사하지 않는다.
+  assert.deepEqual(scanFixture({ 'docs/a.md': "import '../src/sim/random.js'" }, ['docs/a.md', 'src/none.js']), []);
 });
 
 test('회귀: 문자열 경로(Worker 등)로 지정한 로컬 모듈도 이어서 검사한다', () => {

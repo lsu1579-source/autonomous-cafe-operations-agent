@@ -201,6 +201,8 @@ function projectCandidates(root, fromFile, raw, projectBasePaths) {
 
 function listSourceFiles(dir) {
   if (!existsSync(dir)) return [];
+  // 폴더 대신 파일 하나를 검사 시작점으로 줄 수도 있다(예: 'src/sim/inventory.js').
+  if (!statSync(dir).isDirectory()) return SOURCE_EXTENSIONS.some((ext) => dir.endsWith(ext)) ? [dir] : [];
   const files = [];
   for (const name of readdirSync(dir)) {
     const p = join(dir, name);
@@ -228,7 +230,7 @@ function listSourceFiles(dir) {
 /**
  * 제한 폴더의 파일에서 출발해 import 관계를 따라가며 비공개 모듈 접근을 찾는다.
  * @param {{ root: string, restrictedDirs: string[], privateModules: string[], projectBasePaths?: string[] }} options
- *   root 기준 상대 경로. privateModules는 'src/sim/scenario.js'처럼 파일 경로로 준다.
+ *   root 기준 상대 경로. restrictedDirs에는 폴더나 개별 소스 파일을 줄 수 있다. privateModules는 'src/sim/scenario.js'처럼 파일 경로로 준다.
  *   projectBasePaths는 GitHub Pages 프로젝트 경로 접두사(예: '/autonomous-cafe-operations-agent/').
  * @returns {Violation[]} 위반 목록 (비어 있으면 통과)
  */
