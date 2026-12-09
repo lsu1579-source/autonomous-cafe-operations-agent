@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { generateScenario, groupOrderId } from '../src/sim/scenario.js';
-import { getObservation } from '../src/sim/observation.js';
+import { getObservation, getPreOpeningObservation } from '../src/sim/observation.js';
 import { extractModuleSpecifiers, findPrivateModuleAccess } from './support/importGuard.js';
 
 const scenario = generateScenario({ seed: 'info', durationDays: 90 });
@@ -36,6 +36,20 @@ test('관측 정보에는 허용된 공개 항목만 있고 수요·배율 정�
     const obs = getObservation(scenario, day);
     assert.deepEqual(Object.keys(obs).sort(), [...ALLOWED_KEYS].sort());
     for (const k of collectKeys(obs)) assert.doesNotMatch(k, FORBIDDEN, `day ${day}: ${k}`);
+  }
+});
+
+test('개업 전 관측 정보도 같은 공개 항목만 담는다', () => {
+  for (const durationDays of [30, 60, 90]) {
+    const s = generateScenario({ seed: `pre-keys-${durationDays}`, durationDays });
+    const obs = getPreOpeningObservation(s);
+    assert.deepEqual(Object.keys(obs).sort(), [...ALLOWED_KEYS].sort());
+    for (const k of collectKeys(obs)) assert.doesNotMatch(k, FORBIDDEN, k);
+    assert.equal(obs.day, -1);
+    assert.equal(obs.durationDays, durationDays);
+    assert.deepEqual(obs.weatherForecast.map((f) => f.day), [0, 1]);
+    assert.ok(obs.knownGroupOrders.every((o) => o.announcedDay <= -1 && o.dueDay >= 0));
+    assert.ok(Object.isFrozen(obs) && Object.isFrozen(obs.knownGroupOrders));
   }
 });
 
@@ -443,6 +457,20 @@ test('검사기: 하위 폴더의 파일과 순환 import도 처리한다', () =
   });
   assert.ok(violations.length >= 1);
   assert.ok(violations.every((v) => v.kind === MOD && v.target === R), JSON.stringify(violations.map(String)));
+});
+
+test('실제 저장소: 운영 엔진, 결정 검증, 지표, 공개 운영 설정 모듈은 비공개 모듈에 접근하지 않는다', () => {
+  // 엔진은 시나리오 객체를 인자로 받을 뿐 비공개 모듈을 import하지 않는다.
+  // 그래서 전략이 엔진·지표 모듈을 import해도 실제 수요 공식이나 시드에 닿을 수 없다.
+  const starts = ['src/sim/engine.js', 'src/sim/decision.js', 'src/sim/metrics.js', 'src/config/operations.js'];
+  for (const p of starts) assert.ok(existsSync(join(REPO_ROOT, p)), p);
+  const violations = findPrivateModuleAccess({
+    root: REPO_ROOT,
+    restrictedDirs: starts,
+    privateModules: PRIVATE_MODULES,
+    projectBasePaths: PROJECT_BASE_PATHS,
+  });
+  assert.deepEqual(violations.map(String), []);
 });
 
 test('실제 저장소: 발주 전략과 에이전트 코드는 비공개 모듈에 직접·간접으로 접근하지 않는다', () => {

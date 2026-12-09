@@ -1,0 +1,417 @@
+/**
+ * 운영 엔진
+ *
+ * 수요 시나리오 하나와 전략 정의 하나로 개업 전(-1일차)부터 운영 마지막 날까지 운영하고,
+ * 내부 운영 기록과 성과 지표를 돌려준다. 여러 전략을 비교할 때는 runComparison으로
+ * 같은 시나리오 객체를 각 전략에 그대로 쓴다. 전략마다 재고와 운영 기록을 새로 만든다.
+ *
+ * 하루의 처리 순서 (0일차 ~ 마지막 날)
+ *   1. 전날 발주분 입고                       inventory.receiveScheduledDeliveries(day)
+ *   2. 당일 납품 단체 주문 처리(매장 고객보다 우선) inventory.sell(…)  — 부족하면 부분 이행, 미이행분은 이월하지 않음
+ *   3. 일반 매장 고객 정가 판매               inventory.sell(…)
+ *   4. 마감 할인 자리 (이번 단계에서는 비활성화: 판매 0)
+ *      향후: 당일 만료 예정 재고 확인 → strategy.decideDiscounts(context) → inventory.sellExpiring(…)
+ *      할인 결정은 정가 판매 후·폐기 전에, 발주 결정은 폐기 후에 하므로 서로 다른 함수로 받는다.
+ *   5. 마감과 만료 재고 폐기                  inventory.closeDay(day)
+ *   6. 당일 운영 결과 기록                    공개 운영 기록 + 내부 운영 기록
+ *   7. 다음 날 판매를 위한 발주 결정과 등록   strategy.decideOrders(context) → inventory.scheduleDelivery(…, day)
+ *      마지막 날에는 발주하지 않는다.
+ * 개업 전(-1일차)에는 7번만 한다. 초기 재고는 0개이고, 이 발주분은 0일차 아침에 입고된다.
+ *
+ * 입력 계약: assertScenario가 시나리오를 검사한 뒤에야 전략 인스턴스를 만든다(아래 assertScenario 참고).
+ *
+ * 정보 접근 제한
+ *   이 모듈은 시나리오(실제 수요 포함)를 받지만, 비공개 모듈(scenario.js, demandModel.js, seed.js, random.js)을
+ *   import하지 않는다. 전략에는 buildDecisionContext가 허용된 항목만 골라 새로 만든 고정 객체를 넘긴다.
+ *   - 넘기는 것: 날짜·요일·시험기간·날씨 예보·접수된 단체 주문(getObservation), 현재 재고와 묶음별 만료일,
+ *     자신의 과거 입고·판매·단체 주문 납품·폐기·마감 재고·재고 고갈 관측, 자신의 과거 발주량,
+ *     공개 상품 설정, 개업 전 참고 판매량
+ *   - 넘기지 않는 것: 실제 매장 수요, 미충족 수요, 재고 모듈 판매 결과의 evaluation, 시나리오 객체, 시드,
+ *     다른 전략의 결과, 내부 평가 지표
+ *   재고 고갈은 실제 미충족 수요가 아니라 "정가 판매를 마쳤을 때 판매 가능 재고가 0개였는가"로 기록한다.
+ *   매장에서 관측할 수 있는 사실이며, 판매량이 수요와 정확히 같아도 재고가 0이면 고갈로 기록된다.
+ */
+import { PRODUCTS, PRODUCT_IDS, getProduct } from '../config/products.js';
+import { OPENING_REFERENCE_SALES } from '../config/operations.js';
+import {
+  DAY_NAMES,
+  DURATION_OPTIONS,
+  FORECAST_ACCURACY,
+  FORECAST_HORIZON_DAYS,
+  START_DAY_OF_WEEK,
+  WEATHER_IDS,
+  getDayOfWeek,
+  getExamPeriod,
+} from '../config/simulation.js';
+import { PRE_OPENING_DAY, MAX_QUANTITY_PER_OPERATION, createInventory } from './inventory.js';
+import { getObservation, getPreOpeningObservation } from './observation.js';
+import { StrategyDecisionError, discardAsyncResult, validateDecision, validateStrategyDefinition } from './decision.js';
+import { computeMetrics } from './metrics.js';
+
+/** 전략 decideOrders(context)가 받는 항목 (이 밖의 항목은 넘기지 않는다) */
+export const DECISION_CONTEXT_KEYS = Object.freeze([
+  'phase',
+  'day',
+  'arrivalDay',
+  'observation',
+  'products',
+  'openingReferenceSales',
+  'inventory',
+  'history',
+  'orderHistory',
+]);
+
+/** 공개 운영 기록 하루치의 항목 */
+export const PUBLIC_DAY_RECORD_KEYS = Object.freeze([
+  'day',
+  'dayOfWeek',
+  'dayName',
+  'weather',
+  'isExamPeriod',
+  'examPeriodName',
+  'received',
+  'groupOrders',
+  'groupDelivered',
+  'sold',
+  'discountSold',
+  'disposed',
+  'closingStock',
+  'stockout',
+]);
+
+/** 한 시뮬레이션에서 이미 쓴 전략 인스턴스 (다른 시뮬레이션에서 다시 쓰지 못하게 한다) */
+const usedInstances = new WeakSet();
+
+const byProduct = (fn) => Object.freeze(Object.fromEntries(PRODUCT_IDS.map((id) => [id, fn(id)])));
+const ZERO = byProduct(() => 0);
+
+function deepFreeze(value) {
+  if (value && typeof value === 'object' && !Object.isFrozen(value)) {
+    Object.freeze(value);
+    for (const v of Object.values(value)) deepFreeze(v);
+  }
+  return value;
+}
+
+const isCount = (v, max = MAX_QUANTITY_PER_OPERATION) => Number.isSafeInteger(v) && v >= 0 && v <= max;
+
+/** 엔진이 실행하는 운영 기간 상한(일). 시나리오 생성기가 만드는 가장 긴 기간과 같다. */
+export const MAX_ENGINE_DAYS = Math.max(...DURATION_OPTIONS);
+
+/**
+ * 시나리오 입력 계약을 검사한다. 어기면 TypeError를 던지며, 전략 인스턴스를 만들기 전에 부른다.
+ *
+ * - generateScenario()의 결과는 항상 통과한다.
+ * - 손 계산 테스트를 위해 운영 기간은 1 ~ MAX_ENGINE_DAYS(90)일을 허용한다. 30·60·90일 제한은 생성기가 맡는다.
+ * - 공개 설정은 현재 프로젝트 값만 허용한다: 예보 정확도 1(100%), 예보 기간 2일, 시작 요일 월(0), 초기 재고 0.
+ * - 날짜별 환경 정보는 공개 달력과 일치해야 한다: 요일 = getDayOfWeek(day), 시험기간 여부·이름 = getExamPeriod(day),
+ *   날씨는 정해진 날씨 ID 문자열. 그래서 관측 정보에는 예상한 원시 값(문자열·수·불리언·null)만 들어간다.
+ * - 수요와 단체 주문: 수량은 0 이상 정수, 단체 주문은 운영 기간 안에 납품, 날짜별 단체 주문 수요·총수요가 주문 목록과 일치.
+ */
+export function assertScenario(scenario) {
+  const fail = (msg) => {
+    throw new TypeError(`시나리오 형식 오류: ${msg}`);
+  };
+  const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+  if (!isObject(scenario)) fail('객체가 아닙니다.');
+  const { config, days, groupOrders } = scenario;
+  if (!isObject(config) || !Array.isArray(days) || !Array.isArray(groupOrders)) fail('config, days, groupOrders가 필요합니다.');
+  const n = days.length;
+  if (!Number.isInteger(config.durationDays) || config.durationDays !== n || n < 1 || n > MAX_ENGINE_DAYS) {
+    fail(`운영 기간은 1~${MAX_ENGINE_DAYS}일이고 날짜 수와 같아야 합니다: durationDays=${config.durationDays}, 날짜 수=${n}`);
+  }
+  if (config.forecastAccuracy !== FORECAST_ACCURACY) fail(`예보 정확도는 ${FORECAST_ACCURACY}이어야 합니다: ${config.forecastAccuracy}`);
+  if (config.forecastHorizonDays !== FORECAST_HORIZON_DAYS) {
+    fail(`예보 기간은 ${FORECAST_HORIZON_DAYS}일이어야 합니다: ${config.forecastHorizonDays}`);
+  }
+  if (config.startDayOfWeek !== START_DAY_OF_WEEK) fail(`시작 요일은 ${START_DAY_OF_WEEK}이어야 합니다: ${config.startDayOfWeek}`);
+  if (!isObject(config.initialInventory) || PRODUCT_IDS.some((id) => config.initialInventory[id] !== 0)) {
+    fail('초기 재고는 모든 상품 0개여야 합니다.');
+  }
+
+  const ids = new Set();
+  for (const o of groupOrders) {
+    if (!isObject(o) || typeof o.id !== 'string' || o.id === '' || ids.has(o.id)) {
+      fail(`단체 주문 ID가 없거나 중복되었습니다: ${isObject(o) ? String(o.id) : String(o)}`);
+    }
+    ids.add(o.id);
+    if (!PRODUCT_IDS.includes(o.productId)) fail(`${o.id}: 알 수 없는 상품 ${String(o.productId)}`);
+    if (!isCount(o.quantity) || o.quantity === 0) fail(`${o.id}: 수량 오류 ${String(o.quantity)}`);
+    if (!Number.isInteger(o.dueDay) || o.dueDay < 0 || o.dueDay >= n) fail(`${o.id}: 납품일 오류 ${String(o.dueDay)}`);
+    if (!Number.isInteger(o.announcedDay) || o.announcedDay > o.dueDay || o.announcedDay < PRE_OPENING_DAY - MAX_ENGINE_DAYS) {
+      fail(`${o.id}: 접수일 오류 ${String(o.announcedDay)}`);
+    }
+  }
+
+  // forEach는 희소 배열의 빈 항목을 건너뛰므로, 모든 인덱스를 검사하도록 일반 for 반복문을 쓴다.
+  for (let i = 0; i < n; i++) {
+    const d = days[i];
+    if (!isObject(d) || d.day !== i) fail(`${i}일차 기록의 day가 ${isObject(d) ? String(d.day) : '없습니다'}.`);
+    if (d.dayOfWeek !== getDayOfWeek(i, START_DAY_OF_WEEK)) fail(`${i}일차 요일 오류: ${String(d.dayOfWeek)}`);
+    if (typeof d.weather !== 'string' || !WEATHER_IDS.includes(d.weather)) {
+      fail(`${i}일차 날씨는 ${WEATHER_IDS.join(', ')} 중 하나여야 합니다: ${typeof d.weather === 'string' ? d.weather : typeof d.weather}`);
+    }
+    const exam = getExamPeriod(i);
+    if (d.isExamPeriod !== (exam !== null) || d.examPeriodName !== (exam ? exam.name : null)) {
+      fail(`${i}일차 시험기간 정보가 공개 학사일정과 다릅니다: ${typeof d.isExamPeriod} ${String(d.isExamPeriod)}, ${typeof d.examPeriodName}`);
+    }
+    for (const key of ['walkInDemand', 'groupDemand', 'totalDemand']) if (!isObject(d[key])) fail(`${i}일차 ${key}가 없습니다.`);
+    for (const id of PRODUCT_IDS) {
+      const group = groupOrders.filter((o) => o.dueDay === i && o.productId === id).reduce((s, o) => s + o.quantity, 0);
+      if (!isCount(d.walkInDemand[id])) fail(`${i}일차 ${id} 매장 수요 오류: ${String(d.walkInDemand[id])}`);
+      if (d.groupDemand[id] !== group) fail(`${i}일차 ${id} 단체 주문 수요가 단체 주문 목록과 다릅니다.`);
+      if (d.totalDemand[id] !== d.walkInDemand[id] + group) fail(`${i}일차 ${id} 총수요 = 매장 수요 + 단체 주문이 아닙니다.`);
+    }
+  }
+}
+
+/** 전략에게 넘길 의사결정 정보. 허용된 항목만 골라 고정된 새 객체로 만든다. */
+function buildDecisionContext({ phase, day, observation, inventory, history, orderHistory }) {
+  const lots = inventory.getLots().map((lot) =>
+    Object.freeze({
+      productId: lot.productId,
+      receivedDay: lot.receivedDay,
+      expiryDay: lot.expiryDay,
+      quantity: lot.remaining,
+    }),
+  );
+  return Object.freeze({
+    phase,
+    day,
+    arrivalDay: day + 1,
+    observation,
+    products: PRODUCTS,
+    openingReferenceSales: OPENING_REFERENCE_SALES,
+    inventory: Object.freeze({ stock: inventory.getStockByProduct(), lots: Object.freeze(lots) }),
+    history: Object.freeze([...history]),
+    orderHistory: Object.freeze([...orderHistory]),
+  });
+}
+
+/**
+ * 마감 할인 처리 자리. 이번 단계에서는 비활성화되어 있어 아무것도 팔지 않는다.
+ * 향후 정가 판매가 끝난 뒤 당일 만료 예정 재고(inventory.getExpiringStock(day))를 확인하고,
+ * 별도 인터페이스 decideDiscounts(context)의 결정에 따라 sellExpiring으로 판매한 뒤 남은 재고를 폐기한다.
+ */
+function runClosingDiscount() {
+  return Object.freeze({ enabled: false, sold: ZERO, revenue: ZERO });
+}
+
+/**
+ * 전략 하나로 시나리오 하나를 운영한다.
+ * @param {{ scenario: object, strategy: { id: string, name: string, create: () => { decideOrders: Function } } }} options
+ */
+export function runSimulation({ scenario, strategy } = {}) {
+  assertScenario(scenario);
+  const def = validateStrategyDefinition(strategy);
+  const strategyId = def.id;
+
+  let instance;
+  try {
+    instance = def.create();
+  } catch (cause) {
+    throw new StrategyDecisionError(`create() 실행 중 오류: ${cause?.message ?? cause}`, { strategyId, cause });
+  }
+  if (discardAsyncResult(instance)) {
+    throw new StrategyDecisionError('create()는 동기 함수여야 합니다. Promise를 돌려받았습니다.', { strategyId });
+  }
+  if (!instance || typeof instance !== 'object' || typeof instance.decideOrders !== 'function') {
+    throw new StrategyDecisionError('create()는 decideOrders(context) 함수를 가진 객체를 돌려줘야 합니다.', { strategyId });
+  }
+  if (usedInstances.has(instance)) {
+    throw new StrategyDecisionError(
+      'create()가 이미 다른 시뮬레이션에서 쓴 인스턴스를 돌려주었습니다. 시뮬레이션마다 새 인스턴스를 만들어야 합니다.',
+      { strategyId },
+    );
+  }
+  usedInstances.add(instance);
+
+  const { days, groupOrders } = scenario;
+  const lastDay = days.length - 1;
+  const inventory = createInventory();
+  /** 공개 운영 기록: 전략이 볼 수 있는 자기 운영 결과 */
+  const history = [];
+  /** 공개 발주 기록: 자기 과거 발주량 */
+  const orderHistory = [];
+  /** 내부 운영 기록: 평가와 화면 표시용 (실제 수요 포함) */
+  const dailyLog = [];
+
+  /** 7. 발주 결정과 등록. 결정 기록을 돌려준다. */
+  const decideAndOrder = (phase, day, observation) => {
+    const context = buildDecisionContext({ phase, day, observation, inventory, history, orderHistory });
+    let raw;
+    try {
+      raw = instance.decideOrders(context);
+    } catch (cause) {
+      throw new StrategyDecisionError(`decideOrders 실행 중 오류: ${cause?.message ?? cause}`, { strategyId, day, cause });
+    }
+    const { orders } = validateDecision(raw, { strategyId, day });
+    for (const id of PRODUCT_IDS) inventory.scheduleDelivery(id, orders[id].quantity, day);
+    const purchaseCost = byProduct((id) => orders[id].quantity * getProduct(id).unitCost);
+    orderHistory.push(Object.freeze({ day, quantities: byProduct((id) => orders[id].quantity) }));
+    return Object.freeze({
+      day,
+      phase,
+      arrivalDay: day + 1,
+      orders,
+      purchaseCost,
+      totalPurchaseCost: PRODUCT_IDS.reduce((s, id) => s + purchaseCost[id], 0),
+      // 이 결정을 내릴 때 본 공개 정보 (화면에서 '무엇을 보고 결정했는지' 설명용)
+      // lots: 결정 시점의 입고 묶음별 잔여 수량과 만료일 (보관기한을 고려한 발주 이유 확인용)
+      basis: Object.freeze({ observation, stock: context.inventory.stock, lots: context.inventory.lots }),
+    });
+  };
+
+  // ── 개업 전(-1일차): 초기 재고 0, 발주만 ──
+  const preOpeningObservation = getPreOpeningObservation(scenario);
+  const preOpeningDecision = decideAndOrder('pre-opening', PRE_OPENING_DAY, preOpeningObservation);
+  const cumulative = { revenue: 0, purchaseCost: preOpeningDecision.totalPurchaseCost };
+
+  for (let day = 0; day <= lastDay; day++) {
+    const scenarioDay = days[day];
+    const openingStock = inventory.getStockByProduct();
+
+    // 1. 전날 발주분 입고
+    const receivedLots = inventory.receiveScheduledDeliveries(day);
+    const received = byProduct((id) => receivedLots.filter((l) => l.productId === id).reduce((s, l) => s + l.receivedQuantity, 0));
+
+    // 2. 단체 주문 (사전 예약이므로 매장 고객보다 먼저). 접수일, ID 순으로 처리한다.
+    const dueOrders = groupOrders
+      .filter((o) => o.dueDay === day)
+      .sort((a, b) => a.announcedDay - b.announcedDay || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    const groupResults = dueOrders.map((o) => {
+      const r = inventory.sell(o.productId, o.quantity, day);
+      return Object.freeze({
+        id: o.id,
+        productId: o.productId,
+        announcedDay: o.announcedDay,
+        quantity: o.quantity,
+        delivered: r.sold,
+        unmet: r.evaluation.unmet, // 내부 평가용. 미이행분은 다음 날로 넘기지 않는다.
+      });
+    });
+    const groupDelivered = byProduct((id) => groupResults.filter((g) => g.productId === id).reduce((s, g) => s + g.delivered, 0));
+
+    // 3. 일반 매장 고객 정가 판매
+    const walkInSold = {};
+    const walkInUnmet = {};
+    const stockout = {};
+    for (const id of PRODUCT_IDS) {
+      const r = inventory.sell(id, scenarioDay.walkInDemand[id], day);
+      walkInSold[id] = r.sold;
+      walkInUnmet[id] = r.evaluation.unmet;
+      // 관측 가능한 사실만: 정가 판매를 마쳤을 때 판매 가능한 재고가 0개인가
+      stockout[id] = inventory.getSellableQuantity(id, day) === 0;
+    }
+
+    // 4. 마감 할인 자리 (비활성화)
+    const discount = runClosingDiscount();
+
+    // 5. 마감과 만료 재고 폐기
+    const closed = inventory.closeDay(day);
+    const closingStock = inventory.getStockByProduct();
+
+    // 6. 당일 운영 결과 기록
+    const environment = Object.freeze({
+      dayOfWeek: scenarioDay.dayOfWeek,
+      dayName: DAY_NAMES[scenarioDay.dayOfWeek],
+      weather: scenarioDay.weather,
+      isExamPeriod: scenarioDay.isExamPeriod,
+      examPeriodName: scenarioDay.examPeriodName,
+    });
+    history.push(
+      Object.freeze({
+        day,
+        ...environment,
+        received,
+        groupOrders: Object.freeze(
+          groupResults.map((g) => Object.freeze({ id: g.id, productId: g.productId, quantity: g.quantity, delivered: g.delivered })),
+        ),
+        groupDelivered,
+        sold: Object.freeze({ ...walkInSold }),
+        discountSold: discount.sold,
+        disposed: closed.disposed,
+        closingStock,
+        stockout: Object.freeze({ ...stockout }),
+      }),
+    );
+
+    // 7. 다음 날 판매를 위한 발주 (마지막 날 제외)
+    const decision = day < lastDay ? decideAndOrder('daily', day, getObservation(scenario, day)) : null;
+
+    const revenue = byProduct(
+      (id) => (groupDelivered[id] + walkInSold[id]) * getProduct(id).unitPrice + discount.revenue[id],
+    );
+    const purchaseCost = decision ? decision.purchaseCost : ZERO;
+    const dayRevenue = PRODUCT_IDS.reduce((s, id) => s + revenue[id], 0);
+    const dayCost = PRODUCT_IDS.reduce((s, id) => s + purchaseCost[id], 0);
+    cumulative.revenue += dayRevenue;
+    cumulative.purchaseCost += dayCost;
+
+    dailyLog.push(
+      Object.freeze({
+        day,
+        environment,
+        stock: Object.freeze({
+          opening: openingStock,
+          received,
+          groupDelivered,
+          walkInSold: Object.freeze({ ...walkInSold }),
+          discountSold: discount.sold,
+          disposed: closed.disposed,
+          closing: closingStock,
+        }),
+        receivedLots,
+        groupOrders: Object.freeze(groupResults),
+        walkIn: Object.freeze({
+          demand: byProduct((id) => scenarioDay.walkInDemand[id]),
+          sold: Object.freeze({ ...walkInSold }),
+          unmet: Object.freeze({ ...walkInUnmet }),
+        }),
+        stockoutObserved: Object.freeze({ ...stockout }),
+        discount,
+        disposedLots: closed.lots,
+        decision,
+        finance: Object.freeze({
+          revenue,
+          purchaseCost,
+          operatingProfit: byProduct((id) => revenue[id] - purchaseCost[id]),
+          day: Object.freeze({ revenue: dayRevenue, purchaseCost: dayCost, operatingProfit: dayRevenue - dayCost }),
+          cumulative: Object.freeze({
+            revenue: cumulative.revenue,
+            purchaseCost: cumulative.purchaseCost,
+            operatingProfit: cumulative.revenue - cumulative.purchaseCost,
+          }),
+        }),
+      }),
+    );
+  }
+
+  const preOpening = Object.freeze({ day: PRE_OPENING_DAY, observation: preOpeningObservation, decision: preOpeningDecision });
+  return deepFreeze({
+    strategy: { id: def.id, name: def.name },
+    durationDays: days.length,
+    preOpening,
+    dailyLog,
+    publicLog: { history, orderHistory },
+    metrics: computeMetrics({ preOpening, dailyLog }),
+  });
+}
+
+/**
+ * 여러 전략을 같은 시나리오로 운영한다. 전략마다 재고, 운영 기록, 인스턴스를 따로 만든다.
+ * @param {{ scenario: object, strategies: object[] }} options
+ */
+export function runComparison({ scenario, strategies } = {}) {
+  if (!Array.isArray(strategies) || strategies.length === 0) {
+    throw new TypeError('비교할 전략 정의 목록이 필요합니다.');
+  }
+  const ids = strategies.map((s) => validateStrategyDefinition(s).id);
+  const dup = ids.find((id, i) => ids.indexOf(id) !== i);
+  if (dup) throw new StrategyDecisionError(`전략 id가 중복되었습니다: ${dup}`);
+  assertScenario(scenario);
+  return Object.freeze({
+    durationDays: scenario.days.length,
+    results: Object.freeze(strategies.map((strategy) => runSimulation({ scenario, strategy }))),
+  });
+}
