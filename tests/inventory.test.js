@@ -496,7 +496,7 @@ test('재고 모듈은 실제 수요·시나리오·시드·난수 모듈에 직
   const violations = findPrivateModuleAccess({
     root,
     restrictedDirs: ['src/sim/inventory.js'],
-    privateModules: ['src/sim/demandModel.js', 'src/sim/scenario.js', 'src/sim/random.js', 'src/sim/seed.js'],
+    privateModules: ['src/sim/demandModel.js', 'src/sim/scenario.js', 'src/sim/random.js', 'src/sim/seed.js', 'src/sim/discountDemand.js'],
     projectBasePaths: [`/${name}/`],
   });
   assert.deepEqual(violations.map(String), []);

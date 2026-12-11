@@ -221,7 +221,7 @@ test('실제 전략 소스: 비공개 모듈에 접근하지 않고, 허용된 �
   const violations = findPrivateModuleAccess({
     root: REPO_ROOT,
     restrictedDirs: ['src/strategies'],
-    privateModules: ['src/sim/demandModel.js', 'src/sim/scenario.js', 'src/sim/random.js', 'src/sim/seed.js'],
+    privateModules: ['src/sim/demandModel.js', 'src/sim/scenario.js', 'src/sim/random.js', 'src/sim/seed.js', 'src/sim/discountDemand.js'],
   });
   assert.deepEqual(violations.map(String), []);
   // 허용 목록: 공개 상품 설정, 결정 검증 상수, 전략 폴더 안의 모듈 (엔진·지표·관측·시나리오는 import하지 않는다)

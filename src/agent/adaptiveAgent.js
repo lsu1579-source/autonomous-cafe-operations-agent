@@ -1,5 +1,5 @@
 /**
- * 적응형 에이전트: 수요 학습 · 수요 예측 · 자율 발주 (마감 할인은 다음 단계)
+ * 적응형 에이전트: 수요 학습 · 수요 예측 · 자율 발주 · 자율 마감 할인
  *
  * 매 발주 결정(decideOrders)마다 다음 순서로 움직인다.
  *   1. 관측: 운영 엔진이 넘긴 공개 context만 읽는다(자기 운영 기록, 재고 묶음, 날씨 예보, 학사일정, 접수된 단체 주문).
@@ -10,21 +10,30 @@
  *            판매가·매입가, 보관기한, 기존 묶음의 만료일과 FIFO, 단체 주문 우선, 수요 불확실성, 운영 종료일을 반영한다.
  *   5. 실행: 발주량, 예측(forecast = 예상 매장 수요 + 다음 날 납품 단체 주문), 핵심 근거(reason)를 돌려준다.
  *
+ * 마감 할인(decideDiscounts, 운영 엔진이 마감 할인을 켠 경우에만 호출): 정가 판매 뒤 당일 만료 예정 재고마다
+ *   공개 할인 고객 가정으로 할인율 후보(0~50%)의 기대 할인 매출을 계산해 가장 큰 후보를 고른다(discountEvaluator.js).
+ *   할인 결정은 수요 학습과 발주에 영향을 주지 않는다(할인 판매량은 학습하지 않고, 발주 목적함수도 그대로다).
+ *
  * 학습 상태는 create()가 만드는 인스턴스 안에만 있다. 시뮬레이션마다 새 인스턴스가 만들어지므로 학습 결과를 공유하지 않는다.
  * 난수를 쓰지 않으므로 같은 초기 조건과 관측에서는 항상 같은 결정을 내린다.
  *
- * 화면 설명용 기록: 인스턴스의 getTrace()는 결정마다 학습 결과(상품별 관측 처리 방식)와 예측·후보 평가 요약을 돌려준다.
- * 운영 엔진과 공통 인터페이스는 바꾸지 않았다. 화면은 전략 정의의 create()를 감싸 인스턴스를 받아 두면 이 기록을 읽을 수 있다.
+ * 화면 설명용 기록: 인스턴스의 getTrace()는 발주 결정마다 학습 결과(상품별 관측 처리 방식)와 예측·후보 평가 요약을,
+ * getDiscountTrace()는 할인 결정마다 상품별 만료 예정 재고·선택 할인율·할인율 후보 평가를 돌려준다.
+ * 이 기록은 에이전트 인스턴스의 추가 메서드이며 운영 엔진이 읽지 않는다. 화면은 전략 정의의 create()를 감싸 인스턴스를 받아 두면 읽을 수 있다.
+ * (발주 인터페이스 decideOrders는 6단계와 같다. 마감 할인을 위해 운영 엔진과 공통 인터페이스에 선택 함수 decideDiscounts,
+ *  할인 context, 할인 결정 검증이 7단계에서 추가되었다.)
  *
  * 정보 접근: 공개 모듈(상품 설정, 환경 설정, 결정 검증 상수, 전략 공통 검사)만 import한다.
  */
 import { PRODUCT_IDS } from '../config/products.js';
+import { discountedPrice } from '../config/discount.js';
 import { DAY_NAMES, WEATHER_TYPES, getDayOfWeek, getExamPeriod } from '../config/simulation.js';
 import { MAX_REASON_LENGTH } from '../sim/decision.js';
 import { assertOptions } from '../strategies/common.js';
 import { createDemandLearner } from './demandLearner.js';
 import { discreteNormal } from './distribution.js';
 import { evaluateOrderCandidates, futureDemandDistribution } from './orderEvaluator.js';
+import { evaluateDiscountCandidates } from './discountEvaluator.js';
 
 export const ADAPTIVE_AGENT_ID = 'adaptive-agent';
 export const ADAPTIVE_AGENT_NO_CORRECTION_ID = 'adaptive-agent-no-correction';
@@ -106,6 +115,45 @@ export function createAdaptiveAgent(options = {}) {
     create() {
       let learner = null;
       const trace = [];
+      const discountTrace = [];
+
+      /** 마감 할인 결정: 상품마다 기대 할인 매출이 가장 큰 할인율 */
+      function decideDiscounts(context) {
+        const { rateOptions, customerModel } = context.discountPolicy;
+        const discounts = {};
+        const products = {};
+        for (const product of context.products) {
+          const id = product.id;
+          const expiring = context.expiringStock[id];
+          const evaluation = evaluateDiscountCandidates({
+            expiring,
+            rateOptions,
+            meanCustomers: customerModel.meanCustomers[id],
+            maxRequiredDiscount: customerModel.maxRequiredDiscount,
+            priceOf: (rate) => discountedPrice(product.unitPrice, rate),
+          });
+          discounts[id] = {
+            rate: evaluation.best.rate,
+            reason: buildDiscountReason({
+              name: product.name,
+              day: context.day,
+              unitPrice: product.unitPrice,
+              expiring,
+              meanCustomers: customerModel.meanCustomers[id],
+              maxRequiredDiscount: customerModel.maxRequiredDiscount,
+              evaluation,
+            }),
+          };
+          // 결정 시점의 후보 평가만 둔다(실제 판매량·매출·폐기는 운영 엔진 기록에 있다).
+          products[id] = Object.freeze({
+            expiring,
+            rate: evaluation.best.rate,
+            candidates: Object.freeze(evaluation.candidates.map((c) => Object.freeze({ ...c }))),
+          });
+        }
+        discountTrace.push(Object.freeze({ day: context.day, products: Object.freeze(products) }));
+        return { discounts };
+      }
 
       function decideOrders(context) {
         if (learner === null) {
@@ -224,6 +272,9 @@ export function createAdaptiveAgent(options = {}) {
 
       return Object.freeze({
         decideOrders,
+        decideDiscounts,
+        /** 마감 할인 결정별 후보 평가 기록 (화면 설명용, 고정 객체). 실제 할인 판매 결과는 운영 엔진의 dailyLog[day].discount */
+        getDiscountTrace: () => Object.freeze([...discountTrace]),
         /** 결정별 학습·예측·후보 평가 기록 (화면 설명용, 고정 객체) */
         getTrace: () => Object.freeze([...trace]),
         /** 현재 학습 상태 요약 (화면 설명·테스트용 복사본). 첫 결정 전에는 null */
@@ -275,5 +326,30 @@ export function buildReason(f) {
   const full = `${head}${detail} ${learning}${group}${stock}${life}${choice}`;
   if (full.length <= MAX_REASON_LENGTH) return full;
   const short = `${head} ${learning}${group}${stock}${life}${choice}`;
+  return short.length <= MAX_REASON_LENGTH ? short : short.slice(0, MAX_REASON_LENGTH);
+}
+
+const won = (v) => `${Math.round(v).toLocaleString('en-US')}원`;
+
+/**
+ * 할인 이유: 당일 만료 예정 재고, 공개 가정, 후보별 기대 매출, 선택 (MAX_REASON_LENGTH 이하).
+ * 길면 후보별 기대 매출 목록을 뺀다.
+ */
+export function buildDiscountReason(f) {
+  const head = `${f.name} ${f.day}일차 마감: 오늘 만료 재고 ${f.expiring}개`;
+  if (f.expiring === 0) return `${head}라 할인하지 않음.`;
+  const assumption = ` 공개 가정(잠재 고객 평균 ${fmt(f.meanCustomers)}명, 필요 할인율 1~${f.maxRequiredDiscount}% 균등)으로`;
+  const list = f.evaluation.candidates
+    .filter((c) => c.rate > 0)
+    .map((c) => `${c.rate}% ${won(c.expectedRevenue)}`)
+    .join('·');
+  const best = f.evaluation.best;
+  const choice =
+    best.rate === 0
+      ? ' 기대 매출이 0원보다 큰 할인율이 없어 할인하지 않음(남은 재고는 폐기).'
+      : ` → ${best.rate}%(${won(best.price)}, 기대 판매 ${best.expectedSold.toFixed(2)}개, 기대 매출 ${won(best.expectedRevenue)}). 매입 비용은 매몰 비용이라 빼지 않음.`;
+  const full = `${head}(정가 ${won(f.unitPrice)}).${assumption} 기대 매출 비교 ${list}${choice}`;
+  if (full.length <= MAX_REASON_LENGTH) return full;
+  const short = `${head}(정가 ${won(f.unitPrice)}).${assumption} 후보 ${f.evaluation.candidates.length}개 비교${choice}`;
   return short.length <= MAX_REASON_LENGTH ? short : short.slice(0, MAX_REASON_LENGTH);
 }

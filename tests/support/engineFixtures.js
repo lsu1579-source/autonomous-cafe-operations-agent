@@ -9,9 +9,11 @@ const zeros = () => Object.fromEntries(PRODUCT_IDS.map((id) => [id, 0]));
 
 /**
  * generateScenario와 같은 형태의 시나리오를 직접 만든다. 요일·시험기간은 공개 달력에서, 공개 설정은 프로젝트 값으로 채운다.
- * @param {{ walkIn: Array<Partial<Record<string, number>>>, groupOrders?: Array<{ productId: string, quantity: number, dueDay: number, announcedDay: number, id?: string }>, weather?: string[] }} spec
+ * discountCustomers: 날짜별 상품별 할인 잠재 고객의 '필요한 최소 할인율(%)' 목록 (생략하면 할인 고객 없음).
+ * 마감 할인을 켜지 않는 테스트에는 영향이 없다.
+ * @param {{ walkIn: Array<Partial<Record<string, number>>>, groupOrders?: Array<{ productId: string, quantity: number, dueDay: number, announcedDay: number, id?: string }>, weather?: string[], discountCustomers?: Array<Partial<Record<string, number[]>>> }} spec
  */
-export function makeScenario({ walkIn, groupOrders = [], weather = [] }) {
+export function makeScenario({ walkIn, groupOrders = [], weather = [], discountCustomers = [] }) {
   const durationDays = walkIn.length;
   const orders = groupOrders.map((o, i) => ({ id: o.id ?? `G-T${String(i).padStart(3, '0')}`, ...o }));
   const days = walkIn.map((w, day) => {
@@ -45,6 +47,12 @@ export function makeScenario({ walkIn, groupOrders = [], weather = [] }) {
     },
     days,
     groupOrders: orders,
+    discountDemand: {
+      days: walkIn.map((_, day) => ({
+        day,
+        requiredDiscounts: Object.fromEntries(PRODUCT_IDS.map((id) => [id, [...(discountCustomers[day]?.[id] ?? [])]])),
+      })),
+    },
   };
 }
 

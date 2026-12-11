@@ -11,6 +11,9 @@
  * - demand: 하루 상품당 2회 (정규분포 1개)
  * 그래서 같은 시드의 30일 시나리오는 60일·90일 시나리오의 앞부분과 정확히 같다.
  *
+ * 마감 할인 고객(discountDemand)은 discountDemand.js가 날짜별 전용 스트림으로 따로 만든다.
+ * 기존 스트림(weather, groupOrders, demand)과 독립이라 기존 항목(days, groupOrders)의 값은 할인 기능과 무관하게 같다.
+ *
  * ⚠️ 발주 전략과 에이전트는 이 모듈을 import하면 안 된다. 공개 정보는 observation.js로 얻는다.
  */
 import { PRODUCT_IDS } from '../config/products.js';
@@ -23,6 +26,7 @@ import {
 } from '../config/simulation.js';
 import { deriveRng } from './random.js';
 import { resolveSeed } from './seed.js';
+import { generateDiscountDemand } from './discountDemand.js';
 import {
   DEMAND_PROFILES,
   GROUP_ORDER_SETTINGS,
@@ -142,5 +146,8 @@ export function generateScenario(options = {}) {
     });
   }
 
-  return deepFreeze({ seed, config, days, groupOrders });
+  // 마감 할인 잠재 고객 (비공개). 기존 항목을 만든 뒤 독립 스트림으로 생성한다.
+  const discountDemand = generateDiscountDemand(seed, durationDays);
+
+  return deepFreeze({ seed, config, days, groupOrders, discountDemand });
 }

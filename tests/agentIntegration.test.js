@@ -232,22 +232,24 @@ test('에이전트가 받은 context에는 실제 수요·미충족 수요·평�
 
 test('실제 에이전트 소스: 비공개 모듈에 접근하지 않고, 허용된 공개 모듈만 import한다', () => {
   const files = readdirSync(AGENT_DIR).sort();
-  assert.deepEqual(files, ['adaptiveAgent.js', 'demandLearner.js', 'distribution.js', 'orderEvaluator.js']);
+  assert.deepEqual(files, ['adaptiveAgent.js', 'demandLearner.js', 'discountEvaluator.js', 'distribution.js', 'orderEvaluator.js']);
   const violations = findPrivateModuleAccess({
     root: REPO_ROOT,
     restrictedDirs: ['src/agent'],
-    privateModules: ['src/sim/demandModel.js', 'src/sim/scenario.js', 'src/sim/random.js', 'src/sim/seed.js'],
+    privateModules: ['src/sim/demandModel.js', 'src/sim/scenario.js', 'src/sim/random.js', 'src/sim/seed.js', 'src/sim/discountDemand.js'],
   });
   assert.deepEqual(violations, []);
   // 평가 지표(metrics.js), 예측 오차(forecastAccuracy.js), 운영 엔진, 관측 생성기도 import하지 않는다
   const allowed = new Set([
     '../config/products.js',
     '../config/simulation.js',
+    '../config/discount.js',
     '../sim/decision.js',
     '../strategies/common.js',
     './distribution.js',
     './demandLearner.js',
     './orderEvaluator.js',
+    './discountEvaluator.js',
   ]);
   for (const file of files) {
     const { specifiers, unresolvable } = extractModuleSpecifiers(readFileSync(join(AGENT_DIR, file), 'utf8'));

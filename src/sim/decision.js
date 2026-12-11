@@ -10,6 +10,7 @@
  *   }
  *   인스턴스 = {
  *     decideOrders(context) → 의사결정 결과   // 동기 함수 (create도 동기 함수)
+ *     decideDiscounts?(context) → 할인 결정 결과  // 선택: 마감 할인 (아래 "마감 할인 결정"). 없으면 할인하지 않는다
  *   }
  *   의사결정 결과 = {
  *     orders: {
@@ -35,14 +36,26 @@
  * - 발주량과는 별개다(재고, 보관기한, 안전 재고를 고려해 발주량은 예측과 다를 수 있다).
  * - 0은 유효한 예측값이고, 예측하지 않으면 null(생략 시 null)이다.
  * - 나중에 예측 오차를 평가할 때는 arrivalDay의 실제 총수요(내부 운영 기록)와 비교한다.
- *   실제 수요와 예측 오차는 전략에 넘기지 않는다. (예측 알고리즘과 오차 평가는 아직 구현하지 않았다.)
+ *   실제 수요와 예측 오차는 전략에 넘기지 않는다. (오차 평가는 src/sim/forecastAccuracy.js)
  *
- * 확장: 향후 마감 할인은 발주와 결정 시점이 다르므로 별도 함수 decideDiscounts(context)로 받는다
- *       (정가 판매 후, 폐기 전). 발주 결과에는 orders 외의 항목을 넣지 않으며, 다른 항목은 거부한다(오타 방지).
+ * 마감 할인 결정 (발주와 결정 시점이 다르므로 별도 함수 decideDiscounts(context): 정가 판매 후, 폐기 전)
+ *   할인 결정 결과 = {
+ *     discounts: {
+ *       [모든 상품 ID]: {
+ *         rate: DISCOUNT_RATE_OPTIONS 중 하나(정수 %, 0 = 할인하지 않음),
+ *         reason: '비어 있지 않은 문자열 (MAX_REASON_LENGTH자 이하)'
+ *       }
+ *     }
+ *   }
+ *   - 할인 대상은 그 상품의 당일 만료 예정 재고 전부다(수량은 엔진이 정한다). 만료 예정 재고가 0개인 상품은 rate 0만 허용한다.
+ *   - 발주 결과와 마찬가지로 동기 함수, 모든 상품 필수, 정의되지 않은 항목 거부. 잘못되면 StrategyDecisionError.
+ *   - 엔진은 모든 상품의 결과를 먼저 검증한 뒤에 할인 판매를 실행한다(일부만 판매된 뒤 오류가 나지 않는다).
+ * 발주 결과에는 orders 외의 항목을 넣지 않으며, 다른 항목은 거부한다(오타 방지).
  *
- * 이 모듈은 상품 설정만 쓴다. 전략과 에이전트도 상수(MAX_ORDER_QUANTITY 등)를 위해 import할 수 있다.
+ * 이 모듈은 상품 설정과 공개 할인 설정만 쓴다. 전략과 에이전트도 상수(MAX_ORDER_QUANTITY 등)를 위해 import할 수 있다.
  */
 import { PRODUCT_IDS } from '../config/products.js';
+import { DISCOUNT_RATE_OPTIONS } from '../config/discount.js';
 
 /** 한 상품의 하루 발주 수량 상한. 실제 하루 판매량은 상품별 수십 개 수준이므로, 이를 넘으면 전략 오류로 본다. */
 export const MAX_ORDER_QUANTITY = 1_000;
@@ -52,6 +65,8 @@ export const MAX_REASON_LENGTH = 300;
 const STRATEGY_ID = /^[a-z][a-z0-9-]*$/;
 const DECISION_KEYS = ['orders'];
 const ORDER_KEYS = ['quantity', 'reason', 'forecast'];
+const DISCOUNT_DECISION_KEYS = ['discounts'];
+const DISCOUNT_KEYS = ['rate', 'reason'];
 
 /** 전략 정의나 결과가 규칙을 어겼을 때의 오류. 어느 전략의 몇 일차 결정인지 담는다. */
 export class StrategyDecisionError extends Error {
@@ -169,4 +184,49 @@ export function validateDecision(result, where = {}) {
     copy[id] = Object.freeze({ quantity, reason, forecast });
   }
   return Object.freeze({ orders: Object.freeze(copy) });
+}
+
+/**
+ * 마감 할인 결정 결과를 검사하고, 엔진이 기록할 새 객체로 복사한다(값을 한 번만 읽는다).
+ * @param {unknown} result
+ * @param {{ expiring: Readonly<Record<string, number>> }} state 상품별 당일 만료 예정 재고
+ * @param {{ strategyId?: string, day?: number }} [where]
+ * @returns {Readonly<{ discounts: Readonly<Record<string, Readonly<{ rate: number, reason: string }>>> }>}
+ */
+export function validateDiscountDecision(result, { expiring }, where = {}) {
+  const fail = (message) => {
+    throw new StrategyDecisionError(message, where);
+  };
+  if (discardAsyncResult(result)) {
+    fail('decideDiscounts는 동기 함수여야 합니다. Promise(then 함수가 있는 객체)를 돌려받았습니다. async 함수는 지원하지 않습니다.');
+  }
+  if (!isPlainObject(result)) fail(`decideDiscounts는 { discounts } 객체를 돌려줘야 합니다: ${describe(result)}`);
+  const extraKeys = Object.keys(result).filter((k) => !DISCOUNT_DECISION_KEYS.includes(k));
+  if (extraKeys.length) fail(`지원하지 않는 할인 결과 항목입니다: ${extraKeys.join(', ')}`);
+  const { discounts } = result;
+  if (!isPlainObject(discounts)) fail(`discounts는 상품 ID를 키로 하는 객체여야 합니다: ${describe(discounts)}`);
+
+  const unknown = Object.keys(discounts).filter((k) => !PRODUCT_IDS.includes(k));
+  if (unknown.length) fail(`알 수 없는 상품 ID입니다: ${unknown.join(', ')}`);
+  const missing = PRODUCT_IDS.filter((id) => !Object.prototype.hasOwnProperty.call(discounts, id));
+  if (missing.length) fail(`모든 상품의 할인 결정이 필요합니다. 빠진 상품: ${missing.join(', ')}`);
+
+  const copy = {};
+  for (const id of PRODUCT_IDS) {
+    const entry = discounts[id];
+    if (!isPlainObject(entry)) fail(`${id}: { rate, reason } 객체여야 합니다: ${describe(entry)}`);
+    const extra = Object.keys(entry).filter((k) => !DISCOUNT_KEYS.includes(k));
+    if (extra.length) fail(`${id}: 지원하지 않는 할인 항목입니다: ${extra.join(', ')}`);
+    const { rate, reason } = entry;
+    if (typeof rate !== 'number' || !DISCOUNT_RATE_OPTIONS.includes(rate)) {
+      fail(`${id}: 할인율은 ${DISCOUNT_RATE_OPTIONS.join(', ')} 중 하나여야 합니다: ${describe(rate)}`);
+    }
+    if (typeof reason !== 'string' || reason.trim() === '') {
+      fail(`${id}: 할인 이유(reason)는 비어 있지 않은 문자열이어야 합니다: ${describe(reason)}`);
+    }
+    if (reason.length > MAX_REASON_LENGTH) fail(`${id}: 할인 이유는 ${MAX_REASON_LENGTH}자 이하여야 합니다: ${reason.length}자`);
+    if (rate > 0 && !(expiring[id] > 0)) fail(`${id}: 당일 만료 예정 재고가 없어 할인할 수 없습니다(할인율 0만 허용): ${rate}%`);
+    copy[id] = Object.freeze({ rate, reason });
+  }
+  return Object.freeze({ discounts: Object.freeze(copy) });
 }

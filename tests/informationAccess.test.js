@@ -128,7 +128,7 @@ test('관측 정보는 고정된 복사본이라 시나리오를 바꿀 수 없�
 // ── 비공개 모듈 접근 검사 ─────────────────────────────────
 
 /** 발주 전략·에이전트가 닿으면 안 되는 모듈: 실제 수요, 수요 공식, 시나리오 재생성 수단 */
-const PRIVATE_MODULES = ['src/sim/demandModel.js', 'src/sim/scenario.js', 'src/sim/random.js', 'src/sim/seed.js'];
+const PRIVATE_MODULES = ['src/sim/demandModel.js', 'src/sim/scenario.js', 'src/sim/random.js', 'src/sim/seed.js', 'src/sim/discountDemand.js'];
 const RESTRICTED_DIRS = ['src/strategies', 'src/agent'];
 const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url));
 /** GitHub Pages 프로젝트 사이트 경로 접두사 (저장소 이름 = package.json의 name) */
@@ -459,10 +459,10 @@ test('검사기: 하위 폴더의 파일과 순환 import도 처리한다', () =
   assert.ok(violations.every((v) => v.kind === MOD && v.target === R), JSON.stringify(violations.map(String)));
 });
 
-test('실제 저장소: 운영 엔진, 결정 검증, 지표, 공개 운영 설정 모듈은 비공개 모듈에 접근하지 않는다', () => {
+test('실제 저장소: 운영 엔진, 결정 검증, 지표, 공개 운영·마감 할인 설정 모듈은 비공개 모듈에 접근하지 않는다', () => {
   // 엔진은 시나리오 객체를 인자로 받을 뿐 비공개 모듈을 import하지 않는다.
   // 그래서 전략이 엔진·지표 모듈을 import해도 실제 수요 공식이나 시드에 닿을 수 없다.
-  const starts = ['src/sim/engine.js', 'src/sim/decision.js', 'src/sim/metrics.js', 'src/config/operations.js'];
+  const starts = ['src/sim/engine.js', 'src/sim/decision.js', 'src/sim/metrics.js', 'src/config/operations.js', 'src/config/discount.js'];
   for (const p of starts) assert.ok(existsSync(join(REPO_ROOT, p)), p);
   const violations = findPrivateModuleAccess({
     root: REPO_ROOT,
