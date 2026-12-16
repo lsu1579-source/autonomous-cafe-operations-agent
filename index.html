@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="가상 대학가 카페의 발주·마감 할인을 스스로 학습하고 결정하는 적응형 에이전트와 기존 발주 전략을 비교하는 시뮬레이터">
+  <title>Autonomous Café Operations Agent · 자율형 카페 운영 시뮬레이터</title>
+  <link rel="stylesheet" href="css/style.css">
+  <script type="module" src="src/main.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">본문으로 건너뛰기</a>
+  <header class="site-header">
+    <div class="site-header-inner">
+      <div class="brand">
+        <p class="brand-title">Autonomous Café Operations Agent</p>
+        <p class="brand-sub">자율형 카페 운영 시뮬레이터</p>
+      </div>
+      <p class="brand-desc">대학가 가상 카페의 매일 발주와 마감 할인을 스스로 학습해 결정하는 에이전트를 기존 발주 전략 3가지와 비교합니다.</p>
+    </div>
+  </header>
+
+  <main id="main" class="site-main">
+    <div id="boot-message" class="boot-message">
+      <p><strong>화면을 불러오는 중입니다.</strong></p>
+      <p>이 문구가 계속 보이면 JavaScript가 꺼져 있거나, 파일을 직접 연 상태(file://)일 수 있습니다.
+        이 페이지는 JavaScript 모듈을 사용하므로 GitHub Pages 같은 웹 서버나 로컬 HTTP 서버로 열어야 합니다.
+        예: 저장소 폴더에서 <code>python3 -m http.server 8000</code> 실행 후 http://localhost:8000/ 접속</p>
+    </div>
+
+    <div id="app" hidden>
+      <nav class="tabs" role="tablist" aria-label="주요 화면">
+        <button type="button" role="tab" id="tab-simulation" aria-controls="panel-simulation" aria-selected="true" class="tab">
+          <span class="tab-label">시뮬레이션</span><span class="tab-sub">직접 실행 · 시나리오 1개</span>
+        </button>
+        <button type="button" role="tab" id="tab-official" aria-controls="panel-official" aria-selected="false" tabindex="-1" class="tab">
+          <span class="tab-label"><span class="label-full">공식 평가 결과</span><span class="label-short" aria-hidden="true">공식 평가</span></span><span class="tab-sub">확정 결과 · 시나리오 100개</span>
+        </button>
+        <button type="button" role="tab" id="tab-model" aria-controls="panel-model" aria-selected="false" tabindex="-1" class="tab">
+          <span class="tab-label"><span class="label-full">모델 및 전략 설명</span><span class="label-short" aria-hidden="true">모델 설명</span></span><span class="tab-sub">환경 · 전략 · 지표</span>
+        </button>
+      </nav>
+
+      <section id="panel-simulation" class="tab-panel" role="tabpanel" aria-labelledby="tab-simulation" tabindex="-1"></section>
+      <section id="panel-official" class="tab-panel" role="tabpanel" aria-labelledby="tab-official" tabindex="-1" hidden></section>
+      <section id="panel-model" class="tab-panel" role="tabpanel" aria-labelledby="tab-model" tabindex="-1" hidden></section>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <p>가상 수요 모형으로 만든 학습용 시뮬레이션입니다. 실제 카페 데이터가 아니며, 운영이익은 매출 − 상품 매입비로 계산한 모형 내부 지표입니다(임대료·인건비 등 미포함).</p>
+    <p>외부 서버·데이터베이스·AI API를 쓰지 않으며 모든 계산은 브라우저 안에서 실행됩니다.</p>
+  </footer>
+</body>
+</html>
