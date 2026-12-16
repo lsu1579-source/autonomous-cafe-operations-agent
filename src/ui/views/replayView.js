@@ -33,7 +33,7 @@ const STATUS_LABEL = Object.freeze({
   observed: '판매량 = 수요로 학습',
   'censored-corrected': '품절 → 수요 보정 후 학습',
   'censored-raw': '품절 → 보정 없이 판매량으로 학습',
-  'no-stock': '팔 재고 없음 → 학습 제외',
+  'no-stock': '매장 판매 0개·품절 관측 → 학습 제외',
 });
 
 /**
@@ -436,7 +436,7 @@ export function createReplayView(prefs = {}) {
       more.push(['선택 수량의 발주 평가 점수', formatWon(a.expectedProfit)]);
       more.push(['기대 판매 (입고일 / 이후)', `${formatDecimal(a.expectedSoldOnArrival, 1)} / ${formatDecimal(a.expectedSoldLater, 1)}개`]);
       more.push(['기대 폐기 / 기대 종료 재고', `${formatDecimal(a.expectedWaste, 1)} / ${formatDecimal(a.expectedEndingStock, 1)}개`]);
-      more.push(['지금까지 학습 일수', `수요 관측 ${a.learning.observed}일 · 품절(보정 ${a.learning.corrected}일, 전체 ${a.learning.censored}일) · 재고 없음 제외 ${a.learning.noStock}일`]);
+      more.push(['지금까지 학습 일수', `수요 관측 ${a.learning.observed}일 · 품절(보정 ${a.learning.corrected}일, 전체 ${a.learning.censored}일) · 매장 판매 0개·품절로 제외 ${a.learning.noStock}일`]);
     }
     return h(
       'article',

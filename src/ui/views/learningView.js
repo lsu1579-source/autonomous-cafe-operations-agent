@@ -156,7 +156,7 @@ export function createLearningView(prefs = {}) {
                 { label: '판매량 = 수요로 학습', num: true, cell: (r) => formatCount(r.observed, '일') },
                 { label: '품절 → 보정 후 학습', num: true, cell: (r) => formatCount(r.corrected, '일') },
                 { label: '품절 → 보정 없이 학습', num: true, cell: (r) => formatCount(r.censored - r.corrected, '일') },
-                { label: '재고 없음 → 학습 제외', num: true, cell: (r) => formatCount(r.noStock, '일') },
+                { label: '매장 판매 0개·품절 → 학습 제외', num: true, cell: (r) => formatCount(r.noStock, '일') },
               ],
               rows: learning,
             }),
