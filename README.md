@@ -1,141 +1,115 @@
 # Autonomous Café Operations Agent
 
-가상의 대학가 카페에서 **적응형 에이전트의 자율 발주 및 마감 할인 전략**을
-기존 발주 전략 3종(고정 발주, 목표 재고 보충, 이동평균 발주)과 비교하는 웹 기반 시뮬레이터입니다.
+**Live site:** https://lsu1579-source.github.io/autonomous-cafe-operations-agent/
+**Repository:** https://github.com/lsu1579-source/autonomous-cafe-operations-agent
 
-- 순수 HTML / CSS / JavaScript, 빌드 과정 없음 (GitHub Pages 배포 가능)
-- 외부 AI API를 쓰지 않고, 모든 의사결정을 브라우저 안의 로컬 알고리즘으로 처리
-- 사용자가 직접 발주하는 기능 없음. 전략과 에이전트만 발주
+## 1. The Project Purpose and Intended User
 
-## 진행 상황
+This project simulates a fictional university-area café selling five products with shelf lives of one to seven days. Each evening, a strategy decides the next day's order.
 
-- [x] 프로젝트 구조 설계, 상품 설정 모듈, 테스트 환경
-- [x] 시뮬레이션 환경 설정(운영 기간, 날씨, 학사일정), 시드 기반 고객 수요 시나리오 생성, 정보 접근 제한
-- [x] 재고 및 보관기한 관리 (입고 묶음, FIFO 판매, 마감 폐기, 다음 날 입고, 당일 만료 재고 판매)
-- [x] 운영 엔진 (개업 전 발주, 일 단위 운영, 단체 주문 우선 처리, 발주 전략 공통 인터페이스, 운영 기록, 성과 지표)
-- [x] 기존 발주 전략 3종 (고정 발주, 목표 재고 보충, 이동평균 발주. 단체 주문 반영, 공통 발주 계수 1.15는 최적값이 아닌 초기 가정, 계수는 0.001~3·소수점 셋째 자리까지)
-- [x] 적응형 에이전트: 수요 학습(요일·날씨·시험기간 효과, 품절 보정), 다음 날 수요 예측, 기대이익 기반 자율 발주, 발주 이유, 예측 오차(MAE) 평가 도구
-- [x] 적응형 에이전트: 자율 마감 할인 결정(당일 만료 재고, 할인율 0·10~50% 중 기대 할인 매출 최대), 할인 고객 수요 시뮬레이션(별도 잠재 고객, 별도 난수 스트림), 운영 엔진 통합(켜고 끄는 설정, 기본 끔), 할인 지표
-- [x] 반복 실험·파라미터 선정·평가 도구: 용도별 시드 분리와 평가 시드 잠금, 전략별 후보 25개와 선정 규칙, 반복 실행기, 집계(합산 비율·건수 가중 MAE), 대응 비교·부트스트랩 구간, 평가 기준 AC1~AC5 자동 판정, 파라미터 선정 실험(tune-1~20, 2,000회) 실행
-- [x] 최종 반복 실험(평가용 시드 eval-1~100, 승인된 선정 파라미터, 10개 조건 × 100시드 = 1,000회): 평가 기준 AC1~AC5 모두 통과
-- [x] 웹 UI: 시뮬레이션(직접 실행·일별 재생·결정 이유·수요 학습), 공식 평가 결과, 모델 및 전략 설명 화면
-- [ ] GitHub Pages 배포 (저장소 설정은 아직 바꾸지 않음)
+The intended users are business students and prospective café owners. The project shows the waste–stockout trade-off and evaluates, by operating profit, waste rate and demand fill rate, whether a learning agent outperforms three common ordering rules. This is a new project, not an extension of Project 1.
 
-자세한 구조는 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)를 참고하세요.
+![Four-strategy simulation dashboard](docs/images/simulation-dashboard.png)
+*Simulation dashboard comparing four ordering strategies.*
 
-## 웹 화면
+## 2. Instructions to Run or Use the Project
 
-빌드 없이 저장소 폴더를 정적 웹 서버로 열면 됩니다. 모든 경로가 상대 경로라 GitHub Pages의 프로젝트 하위 경로
-(`https://<사용자>.github.io/autonomous-cafe-operations-agent/`)에서도 그대로 동작합니다.
-JavaScript 모듈을 쓰므로 `index.html`을 파일로 직접 열면(`file://`) 브라우저가 모듈을 막아 화면이 나오지 않습니다.
-이때는 안내 문구가 표시됩니다.
+The live site needs no login. The interface is in Korean:
+
+- **Simulation (시뮬레이션):** choose 30, 60 or 90 days (운영 기간) and a scenario number (시나리오 번호), then Run (시뮬레이션 실행). Options add closing discounts (마감 할인 비교) or an agent without stockout correction (품절 보정 비교). Results show each product, a daily replay of decisions and reasons, and forecasts versus actual demand.
+- **Official evaluation (공식 평가 결과)** shows Section 4's fixed results; **Model and strategies (모델 및 전략 설명)** explains assumptions and formulas.
+
+Identical settings reproduce identical results; single runs are demonstrations, not the official evaluation.
+
+Locally, run this in the cloned repository's root and open http://localhost:8000/ (`file://` does not work):
 
 ```bash
 python3 -m http.server 8000
 ```
 
-브라우저에서 `http://localhost:8000/`을 엽니다. 화면은 세 가지입니다.
-
-- **시뮬레이션**: 운영 기간(30·60·90일, 기본 60일)과 시나리오 번호를 고르고 실행하면, 같은 수요 시나리오에서
-  기존 3전략과 적응형 에이전트(모두 마감 할인 끔)를 승인된 선정 파라미터로 운영해 비교합니다.
-  선택하면 마감 할인 켠 에이전트(할인 끈 에이전트도 유지)와 품절 보정 끈 에이전트(보조 비교)를 추가합니다.
-  성과 요약, 상품별 성과, 일별 재생(개업 전 발주부터 마지막 날까지, 발주·할인 결정과 기록된 이유), 수요 학습(예측과 평가용 실제 수요)을 봅니다.
-  시나리오 번호 앞에는 `demo-`가 자동으로 붙어 개발·선정·평가용 시드와 겹치지 않으며, 그런 시드는 입력할 수 없습니다.
-  같은 번호와 설정이면 항상 같은 결과가 나옵니다. 시나리오 하나의 결과이므로 평가 기준(AC1~AC5) 판정을 표시하지 않습니다.
-  실행이 실패하면 그 결과는 표시하지 않고, 이전 정상 결과가 있으면 "이전 정상 실행 결과"라고 밝혀 흐리게 보여 줍니다(같은 설정으로 다시 실행하다 실패한 경우 포함).
-- **공식 평가 결과**: 아래 "최종 평가 결과"의 확정 결과(평가용 시나리오 100개)를 표와 그래프로 보여 줍니다.
-  브라우저에서 다시 실행하지 않고, 확정 결과 JSON에서 화면에 필요한 값만 추출한 `src/ui/officialData.js`를 읽습니다.
-- **모델 및 전략 설명**: 가상 카페 환경(상품, 요일·날씨·시험 기간, 단체 주문, 할인 고객), 전략 4가지의 실제 계산 방식,
-  하루 처리 순서, 지표 정의를 설명합니다. 값은 설정 모듈에서 읽습니다.
-
-계산은 모두 브라우저의 메인 스레드에서 합니다(Web Worker 미사용). 60일·4전략 실행은 측정 환경에서 0.3초 안팎이고,
-비교 조건 하나를 운영하는 동안(최대 약 0.5초) 화면이 잠시 멈출 수 있습니다. 측정값은 docs/ARCHITECTURE.md의 "웹 UI" 절에 있습니다.
-
-## 테스트
-
-Node.js 20 이상이 필요합니다. 단계별로 `npm ci` 후 전체 테스트가 통과하는 것을 실제로 확인한 버전은 다음과 같습니다.
-
-| 단계 | 전체 테스트 수 | 확인한 Node.js 버전 |
-|---|---:|---|
-| 2단계: 수요 시나리오·정보 접근 제한 | 118 | 20.0.0, 20.20.2, 22.23.5, 24.23.0 |
-| 3단계: 재고 및 보관기한 관리 (보완 포함) | 162 | 20.0.0, 20.20.2, 22.23.5, 24.23.0 |
-| 4단계: 운영 엔진 및 기본 성과 지표 (보완 포함) | 200 | 20.0.0, 20.20.2, 22.23.5, 24.23.0 |
-| 5단계: 기존 발주 전략 3종 (보완 포함) | 227 | 20.0.0, 20.20.2, 22.23.5, 24.23.0 |
-| 6단계: 적응형 에이전트 수요 학습·예측·자율 발주 (보완 포함) | 284 | 20.0.0, 20.20.2, 22.23.5, 24.23.0 |
-| 7단계: 자율 마감 할인, 할인 고객 수요, 운영 엔진 통합 (보완 포함) | 339 | 20.0.0, 20.20.2, 22.23.5, 24.23.0 |
-| 8단계: 반복 실험·파라미터 선정·평가 도구 | 374 | 20.0.0, 20.20.2, 22.23.5, 24.23.0 |
-| 8-A단계: 최종 평가 사전 검증 보완 | 390 | 20.0.0, 20.20.2, 22.23.5, 24.23.0 |
-| 8-A단계 최종 보완: AC3 예측 자료 검증·공식 요구 조건 고정 | 399 | 20.0.0, 20.20.2, 22.23.5, 24.23.0 |
-| 9단계: 웹 UI (원본 결과 JSON 대조 1개는 경로를 줄 때만 실행, 없으면 건너뜀) | 444 | 20.0.0, 20.20.2, 22.23.5, 24.23.0 |
-| 9단계 보완: 웹 UI 오류 상태·차트·설명 정확성 회귀 테스트 | 468 | 20.0.0, 20.20.2, 22.23.5, 24.23.0 |
-| 9단계 최종 보완: 화면 적용 단계 오류·전략별 학습 설명·좁은 그래프 회귀 테스트 | 481 | 20.0.0, 20.20.2, 22.23.5, 24.23.0 |
-
-웹앱 자체는 외부 라이브러리를 쓰지 않습니다(런타임 의존성 0개).
-테스트에서만 JavaScript 파서 [Acorn](https://github.com/acornjs/acorn)을 개발 의존성으로 쓰며,
-버전은 `package.json`과 `package-lock.json`에 고정되어 있습니다.
-
-처음 한 번, 그리고 `package-lock.json`이 바뀌었을 때 개발 의존성을 설치합니다.
+No build, backend or external AI API is needed. Tests need Node.js 20+ (one is skipped because the original evaluation JSON is not in the repository):
 
 ```bash
 npm ci
-```
-
-테스트를 실행합니다.
-
-```bash
 npm test
 ```
 
-## 반복 실험 도구
+## 3. How the Agent Works
 
-Node.js 명령줄 도구입니다. 결과 JSON과 원시 출력은 저장소에 커밋하지 않습니다(저장소 밖 경로를 쓰세요).
-자세한 설계(시드 분리, 후보, 선정 규칙, 집계 공식, 평가 기준 판정)는
-[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)의 "반복 실험·파라미터 선정·평가 도구" 절을 참고하세요.
+The objective is to maximize operating profit: full-price and discount revenue minus the purchase cost of all ordered units, including the pre-opening order. Waste and lost sales are not subtracted again; this is a model metric, not net profit.
 
-파라미터 선정 실험(60일, `tune-1` ~ `tune-20`, 마감 할인 끔, 4전략 × 후보 25개 = 2,000회, 약 2분)을 실행합니다.
+Each day: delivery, group orders, full-price sales, closing discounts (if enabled), disposal, then the next-day order (none on the last day). To order, the agent:
 
-```bash
-node scripts/experiment/tune.mjs --out ../tuning-result.json
-```
+1. **Observes** inventory by expiry date, its own sales and stockouts, shelf lives, weekday, exam periods, weather from the decision day to two days ahead, and known advance group orders. True demand drives the simulator but is hidden from the agent.
+2. **Learns** demand from store full-price sales with a regularized negative binomial regression. Stockout-day sales may understate demand, so it raises them using its forecast distribution, within a cap; stockout days with zero store sales are excluded. Discount sales and group orders are not used.
+3. **Forecasts** demand and its uncertainty.
+4. **Evaluates** each candidate quantity with an ordering evaluation score: expected arrival-day revenue, plus later sales valued at purchase cost, minus purchase cost.
+5. **Selects** the highest score (smaller quantity in a tie). The score approximates one decision, not period profit or a global optimum.
 
-선정 결과 파일은 시뮬레이션 없이 검증할 수 있습니다(결과 해시 재계산, 승인 해시 비교, 공식 설계·후보·선정 규칙 확인).
+When enabled, it selects the discount rate (0, 10, 20, 30, 40 or 50%) maximizing expected discount revenue on expiring stock. The runtime uses no LLM or reinforcement learning.
 
-```bash
-node scripts/experiment/verify-selection.mjs --selection ../tuning-result.json --approved-sha256 <승인된 해시>
-```
+Baselines: fixed ordering (reference quantity × order factor), target-stock replenishment (target minus sellable stock) and moving-average ordering (target from recent store sales), each including known group orders ([formulas](docs/ARCHITECTURE.md)).
 
-최종 평가는 선정 결과를 검토·승인한 뒤에만 실행합니다. 평가용 시드는 `--allow-evaluation-seeds` 없이는 실행되지 않고,
-승인된 선정 결과 해시(`--approved-selection-sha256`)가 없거나 검증에 실패하면 시나리오를 만들기 전에 거부합니다.
+**Recorded example:** in scenario demo-1 (60 days), after closing on day 5 the agent forecast sandwich walk-in demand of 15.6 units (standard deviation 7.2) with no sellable stock for the arrival day. It evaluated 60 quantities (0–59), choosing 16 and expecting 13.0 sold and 3.0 wasted (score KRW 29,855). Sandwiches last one day, so it balanced sales against waste.
 
-```bash
-node scripts/experiment/evaluate.mjs --selection ../tuning-result.json --approved-selection-sha256 <승인된 해시> --purpose evaluation --allow-evaluation-seeds --out ../evaluation-result.json
-```
+![Day-5 sandwich order rationale](docs/images/agent-decision.png)
+*Recorded sandwich ordering decision on day 5.*
 
-## 최종 평가 결과 (eval-1 ~ eval-100, 60일, 시드 100개)
+## 4. The Acceptance Criteria and the Result of Each
 
-승인된 선정 파라미터(고정 발주 1.05, 목표 재고 1.20, 이동평균 1.30·14일, 에이전트 maxStockoutUplift 0.25)로
-평가 전용 시드에서 한 번 실행했습니다(10개 조건 × 100시드 = 1,000회, 재현성 확인 1,000회 모두 일치).
-결과 JSON은 저장소 밖에 보관하며, `resultSha256`은 `ebe84669bc0de8f979166b93d923a94091e7eb3a845c276b0908dd05a24ced15`입니다
-(승인된 파라미터 선정 결과 `b548fe86666a397a68555e24c6198c0293390eeca97a949f81ccdb2dfe8bf725`, 선정은 별도 시드 tune-1~20에서만 수행).
-운영이익은 판매 매출 − 상품 매입비로 계산한 모형 내부 지표이며 실제 카페의 순이익이 아닙니다.
+- **Parameter selection:** each strategy had 25 candidate settings, tested on the same 20 tuning scenarios (2,000 runs). This limits, but does not remove, tuning bias toward the agent.
+- **Final evaluation:** selected parameters ran once on 100 separate 60-day scenarios not used for tuning, with no re-selection. All strategies face the same demand, weather and events in each scenario, and the main comparison has closing discounts off. Ten conditions (1,000 runs) include agent variants and default-parameter strategies; 1,000 reruns matched.
 
-| 조건 | 평균 운영이익 | 폐기율 | 정가 수요 충족률 | 후기 30일 예측 MAE |
-|---|---:|---:|---:|---:|
-| 고정 발주 (할인 끔) | 9,064,195원 | 4.71% | 94.41% | 3.841 |
-| 목표 재고 보충 (할인 끔) | 8,821,539원 | 6.71% | 92.65% | 3.841 |
-| 이동평균 발주 (할인 끔) | 8,849,573원 | 8.05% | 94.92% | 3.862 |
-| **적응형 에이전트 (할인 끔)** | **9,761,712원** | **2.95%** | **97.49%** | **2.843** |
-| 적응형 에이전트 + 마감 할인 (할인 켬, AC4 비교용) | 9,993,668원 | 1.35% | 97.49% | 2.843 |
+| Strategy | Mean operating profit (KRW) | Waste rate | Full-price demand fill rate |
+|---|---:|---:|---:|
+| Fixed ordering | 9,064,195 | 4.71% | 94.41% |
+| Target-stock replenishment | 8,821,539 | 6.71% | 92.65% |
+| Moving-average ordering | 8,849,573 | 8.05% | 94.92% |
+| Adaptive agent | 9,761,712 | 2.95% | 97.49% |
+| Agent with closing discounts (separate comparison) | 9,993,668 | 1.35% | 97.49% |
 
-- AC1 운영이익: 이동평균 대비 +10.31% (기준 3% 이상) → 통과. 가장 강한 기존 전략인 고정 발주보다도 +7.70%이며, 선정된 기존 3전략 각각에 대해 같은 시드 100승
-- AC2: 폐기율 2.9458% (이동평균 8.0538%보다 낮음), 정가 수요 충족률 97.491% (기준 90% 이상) → 통과
-- AC3: 예측 MAE 초기 7일 4.00909 → 후기 30일 2.84319 (29.1% 감소, 5개 상품 모두 감소) → 통과
-- AC4: 마감 할인으로 폐기율 2.9458% → 1.3454%, 평균 운영이익 9,761,712원 → 9,993,668원 → 통과
-- AC5: 정보 접근 테스트 통과, 재현성 일치, 발주·할인 결정 기록과 이유 누락 0건 → 통과
+Waste rate = disposed ÷ received units; fill rate = full-price units sold ÷ true full-price demand (walk-in plus group); both pooled over 100 scenarios. MAE is mean absolute error.
 
-시뮬레이션 모델 안의 결과입니다. 날씨 예보는 공개 범위(결정일부터 2일 뒤까지)에서 실제 날씨와 같다고 가정했습니다(예보 오차 없음). 마감 할인 효과는 할인 고객이 정가 고객과 별개이고 정가 수요를 빼앗지 않으며 별도 운영 비용이 없다는 모형 가정에 따릅니다.
-에이전트가 불리한 지표(예: 샌드위치 충족률이 이동평균보다 낮음), 품절 보정·선정 파라미터의 효과, 참고 판매량 민감도(보조 분석)는
-[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)의 "최종 평가 결과 (8-B단계)" 절을 참고하세요.
+| Criterion | Target | Result | Status |
+|---|---|---|---|
+| AC1 Profitability | Mean operating profit ≥ 3% above moving-average | +10.31% (+7.70% over fixed ordering, the strongest baseline); beat each baseline in all 100 scenarios | PASS |
+| AC2 Inventory efficiency | Lower waste than moving-average; fill rate ≥ 90% | 2.9458% vs 8.0538%; 97.491% | PASS |
+| AC3 Learning | Lower forecast error (MAE against true full-price demand) in the last 30 days than the first 7 | 4.00909 → 2.84319 (29.1% lower) | PASS |
+| AC4 Markdown decisions (closing discounts) | Same agent, discounts on vs off: lower waste rate, mean operating profit maintained or increased | +KRW 231,956; waste 2.9458% → 1.3454% | PASS |
+| AC5 Reliability | No direct access to past or future true demand; same-seed reproducibility; every order and discount decision logged with a reason | 121 information-access tests passed; 1,000 result and 100 scenario fingerprints matched; 180,000 order and 30,000 discount decisions all logged with reasons | PASS |
 
-테스트는 이 저장소 기준 Node.js 20·22·24에서 399/399 통과했습니다. 외부 독립 검증(ChatGPT)은 복원 환경에서 398/398
-(복원 자료에 없던 테스트 1개 제외)과 시뮬레이션 3,400회 재실행으로 결과 해시가 모두 일치했다고 보고했습니다.
+Results apply only within the simulation. The Official evaluation screen adds confidence intervals, product results and a sensitivity analysis not used for judgments.
+
+![Official evaluation, all criteria passed](docs/images/official-evaluation.png)
+*Official evaluation results across 100 scenarios.*
+
+## 5. A Short Account of My Work Process
+
+Instead of generating the whole website at once, I organized development in stages (environment, inventory, engine, baselines, agent, discounts, experiments, interface) to catch errors before later stages built on them. Each followed my requirements, with Claude Code implementation and tests, ChatGPT review and independent checks, and fixes; I approved commits only after regression tests passed. Information limits and decision explanations were designed in from the start.
+
+Two review findings shaped the design:
+
+- Before the official evaluation, the evaluation code could pass AC3 with inconsistent error sums and accept altered requirements. Both were fixed with regression tests, and criteria and parameters were locked before evaluation runs.
+- A failed run could leave an old result looking current. A new result is now accepted only after simulation, preparation and display all succeed; otherwise the previous result is kept and labelled.
+
+## 6. The AI Systems I Used, What They Contributed, and How I Verified What I Kept
+
+- **Claude Code** wrote the code and tests, ran experiments, fixed bugs, and committed and pushed.
+- **ChatGPT** reviewed designs and code, helped me write step-by-step instructions, ran independent checks in a reconstructed environment and found defects.
+- **I** chose the topic, users, scope and acceptance criteria, reviewed every report, and configured GitHub Pages.
+
+Claude Code also drafted and revised this README, and ChatGPT reviewed its technical wording, figures and fit with the assignment requirements. Across revisions and word-count checks, I reviewed and approved its structure and changes, and personally captured and selected three screenshots.
+
+- **Claude Code:** all 481 tests pass on four Node.js versions (20.0.0 to 24.23.0) with the original evaluation JSON. On the live site, 140 browser checks (one checks local file opening) and 27 deployment checks passed; all 57 deployed files matched the repository.
+- **Independent checks by ChatGPT:** 3,400 reruns reproduced the official and supplementary results exactly; 479/479 tests passed at the final interface review; 108 before/after simulations matched in all 54 paired conditions. ChatGPT reviewed the live site but could not run browser automation.
+
+## 7. Known Limitations and Unresolved Failures
+
+- Demand is synthetic, and the agent's model resembles the simulator's structure, which may favor it. Profit excludes rent and labor.
+- The simulation assumes exact weather forecasts up to two days ahead and discount customers separate from full-price customers, with no cannibalization or extra cost.
+- The agent's sandwich fill rate (91.48%) trails moving-average ordering (96.15%); its bagel and cake waste rates exceed some baselines.
+- Stockout correction raised profit in 99 of 100 scenarios and improved fill rate, but added about 1.76 percentage points of waste.
+- Forecast error worsened in one scenario (eval-38: 2.674 → 3.155).
+- Parameters are the best fixed candidates, not global optima; the 14-day moving-average window is the search range's upper limit.
+- Bootstrap intervals reflect only variation between simulated scenarios.
+- Only Chromium was tested (not Safari, Firefox or phones). Main-thread calculation may briefly freeze slow devices.
